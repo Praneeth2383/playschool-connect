@@ -37,6 +37,9 @@ function AddStudentModal({ onClose, onSave, classes, setClasses }: { onClose: ()
   const [parentName, setParentName] = useState("");
   const [parentEmail, setParentEmail] = useState("");
   const [parentPassword, setParentPassword] = useState("");
+  const [parentPhone, setParentPhone] = useState("");
+  const [parentLanguage, setParentLanguage] = useState<"en" | "ta">("en");
+  const [whatsappOptIn, setWhatsappOptIn] = useState(false);
   const [saving, setSaving] = useState(false);
   const [newClassName, setNewClassName] = useState("");
 
@@ -96,6 +99,9 @@ function AddStudentModal({ onClose, onSave, classes, setClasses }: { onClose: ()
           parentName: parentName || `Parent of ${name}`,
           parentEmail,
           parentPassword,
+          parentPhone,
+          parentLanguage,
+          whatsappOptIn,
           teacherId: currentUser?.role === "teacher" ? currentUser.id : "",
           enrollmentDate: new Date().toISOString().split("T")[0],
         }),
@@ -249,6 +255,21 @@ function AddStudentModal({ onClose, onSave, classes, setClasses }: { onClose: ()
             <label className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-dash-muted">Password *</label>
             <input type="password" placeholder="Create a password" value={parentPassword} onChange={(e) => setParentPassword(e.target.value)} className={inputClass} />
           </div>
+          <div>
+            <label className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-dash-muted">Parent WhatsApp number</label>
+            <input type="tel" inputMode="numeric" placeholder="98765 43210" value={parentPhone} onChange={(e) => setParentPhone(e.target.value)} className={inputClass} />
+          </div>
+          <div>
+            <label className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-dash-muted">Message language</label>
+            <select value={parentLanguage} onChange={(e) => setParentLanguage(e.target.value as "en" | "ta")} className={inputClass}>
+              <option value="en">English</option>
+              <option value="ta">Tamil</option>
+            </select>
+          </div>
+          <label className="flex items-start gap-2 text-sm text-dash-ink">
+            <input type="checkbox" checked={whatsappOptIn} onChange={(e) => setWhatsappOptIn(e.target.checked)} disabled={!parentPhone.trim()} className="mt-1" />
+            <span>Parent agreed to receive school messages on WhatsApp</span>
+          </label>
 
           <button
             type="button"
