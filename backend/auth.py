@@ -3,6 +3,8 @@ import json
 import secrets
 import boto3
 import logging
+
+import security
 from botocore.exceptions import ClientError
 
 logger = logging.getLogger()
@@ -86,7 +88,7 @@ def list_branches_handler():
         return {
             "statusCode": 500,
             "headers": CORS_HEADERS,
-            "body": json.dumps({"error": str(e)}),
+            "body": json.dumps({"error": "Sign-in failed. Try again."}),
         }
 
 
@@ -144,17 +146,26 @@ def lambda_handler(event, context):
             }
 
         response = users_table.scan(
-            FilterExpression="email = :e AND password = :p",
-            ExpressionAttributeValues={":e": email, ":p": password},
+            FilterExpression="email = :e",
+            ExpressionAttributeValues={":e": email},
         )
-        candidates = response.get("Items", [])
+        same_email = response.get("Items", [])
         while "LastEvaluatedKey" in response:
             response = users_table.scan(
                 ExclusiveStartKey=response["LastEvaluatedKey"],
-                FilterExpression="email = :e AND password = :p",
-                ExpressionAttributeValues={":e": email, ":p": password},
+                FilterExpression="email = :e",
+                ExpressionAttributeValues={":e": email},
             )
-            candidates.extend(response.get("Items", []))
+            same_email.extend(response.get("Items", []))
+        candidates = [u for u in same_email if security.check_password(password, u.get("password"))]
+        # Accounts from before password hashing: store a hash now that the password is known.
+        for u in candidates:
+            if security.needs_rehash(u.get("password")):
+                users_table.update_item(
+                    Key={"id": u["id"]},
+                    UpdateExpression="SET password = :h",
+                    ExpressionAttributeValues={":h": security.hash_password(password)},
+                )
 
         user = _pick_user_for_branch(candidates, branch_id)
         if not user:
@@ -178,7 +189,7 @@ def lambda_handler(event, context):
                 {
                     "message": "Login successful",
                     "user": user_safe,
-                    "token": secrets.token_urlsafe(32),
+                    "token": security.issue_token(user, user_safe["sessionBranchId"]),
                 }
             ),
         }
@@ -187,5 +198,5 @@ def lambda_handler(event, context):
         return {
             "statusCode": 500,
             "headers": CORS_HEADERS,
-            "body": json.dumps({"error": str(e)}),
+            "body": json.dumps({"error": "Sign-in failed. Try again."}),
         }

@@ -4,6 +4,8 @@ import time
 from datetime import datetime
 from decimal import Decimal
 import boto3
+
+import security
 from botocore.exceptions import ClientError
 import logging
 
@@ -77,6 +79,10 @@ def lambda_handler(event, context):
             "headers": CORS_HEADERS,
             "body": ""
         }
+
+    claims, denied = security.check(event, "generate_report", CORS_HEADERS)
+    if denied:
+        return denied
 
     try:
         body = _parse_json_body(event)

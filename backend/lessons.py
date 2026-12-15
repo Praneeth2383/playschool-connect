@@ -4,6 +4,8 @@ import time
 from datetime import datetime
 from decimal import Decimal
 import boto3
+
+import security
 from botocore.exceptions import ClientError
 import logging
 
@@ -181,6 +183,10 @@ def lambda_handler(event, context):
             action = body.get("action")
         except Exception:
             action = None
+
+    claims, denied = security.check(event, action, CORS_HEADERS, parent_ok={'get_plans'}, admin_only=set())
+    if denied:
+        return denied
 
     if action == 'update_stage':
         res = update_lesson_stage_handler(event, context)

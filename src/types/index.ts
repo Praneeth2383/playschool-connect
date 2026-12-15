@@ -67,7 +67,8 @@ export interface AttendanceRecord {
   id: string;
   date: string;
   classId: string;
-  records: { studentId: string; status: "present" | "absent" }[];
+  /** "leave" = the parent reported the absence in advance (e.g. on WhatsApp). */
+  records: { studentId: string; status: "present" | "absent" | "leave" }[];
 }
 
 export interface FeeEntry {

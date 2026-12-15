@@ -5,6 +5,9 @@ import { PageHeader, PersonAvatar, StatusBadge } from "@/components/ui-custom/Sh
 import { Calendar } from "@/components/ui/calendar";
 import { cn } from "@/lib/utils";
 import { LayoutGrid, List } from "lucide-react";
+import type { AttendanceRecord } from "@/types";
+import { saveAttendance, schoolOpsEnabled } from "@/lib/schoolOps";
+import { toast } from "sonner";
 
 export default function Attendance() {
   const { currentUser, attendance, setAttendance, getChildrenForParent, getStudentsForTeacher, classes, students: allStudents } = useApp();
@@ -49,32 +52,25 @@ export default function Attendance() {
 
     const toggleAttendance = (studentId: string) => {
       if (!selectedDate || !myClass) return;
-      
-      const exists = attendance.some(a => a.classId === myClass.id && a.date === dateStr);
-      if (!exists) {
-        setAttendance(prev => [
-          ...prev, 
-          {
+      const current = attendance.find((a) => a.classId === myClass.id && a.date === dateStr);
+      const next: AttendanceRecord = current
+        ? {
+            ...current,
+            records: current.records.map((r) =>
+              r.studentId === studentId ? { ...r, status: r.status === "present" ? "absent" : "present" } : r
+            ),
+          }
+        : {
             id: `att-${Date.now()}`,
             date: dateStr,
             classId: myClass.id,
-            records: myStudents.map(s => ({ studentId: s.id, status: s.id === studentId ? "absent" : "present" }))
-          }
-        ]);
-        return;
-      }
-
-      setAttendance((prev) =>
-        prev.map((a) => {
-          if (a.classId !== myClass?.id || a.date !== dateStr) return a;
-          return {
-            ...a,
-            records: a.records.map((r) =>
-              r.studentId === studentId ? { ...r, status: r.status === "present" ? "absent" : "present" } : r
-            ),
+            records: myStudents.map((s) => ({ studentId: s.id, status: s.id === studentId ? "absent" : "present" })),
           };
-        })
+      setAttendance((prev) =>
+        current ? prev.map((a) => (a === current ? next : a)) : [...prev, next]
       );
+      if (schoolOpsEnabled())
+        saveAttendance(next).catch((e) => toast.error(`Could not save attendance: ${e.message}`));
     };
 
     return (

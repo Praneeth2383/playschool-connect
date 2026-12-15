@@ -4,6 +4,8 @@ import { PageHeader, StatusBadge, PersonAvatar } from "@/components/ui-custom/Sh
 import { cn } from "@/lib/utils";
 import { Plus, X, LayoutGrid, List } from "lucide-react";
 import { FeeEntry } from "@/types";
+import { createFee, markFeePaid, schoolOpsEnabled } from "@/lib/schoolOps";
+import { toast } from "sonner";
 
 function CreateFeeModal({ onClose, onSave }: { onClose: () => void; onSave: (entry: FeeEntry) => void }) {
   const { students: allStudents } = useApp();
@@ -62,8 +64,14 @@ export default function Fees() {
     displayFees = fees.filter((f) => childIds.includes(f.studentId));
   }
 
-  const handlePay = (id: string) => setFees((prev) => prev.map((f) => f.id === id ? { ...f, status: "paid" as const } : f));
-  const handleCreate = (entry: FeeEntry) => setFees((prev) => [...prev, entry]);
+  const handlePay = (id: string) => {
+    setFees((prev) => prev.map((f) => (f.id === id ? { ...f, status: "paid" as const } : f)));
+    if (schoolOpsEnabled()) markFeePaid(id).catch((e) => toast.error(`Could not save payment: ${e.message}`));
+  };
+  const handleCreate = (entry: FeeEntry) => {
+    setFees((prev) => [...prev, entry]);
+    if (schoolOpsEnabled()) createFee(entry).catch((e) => toast.error(`Could not save fee: ${e.message}`));
+  };
 
   return (
     <div>

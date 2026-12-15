@@ -2,9 +2,13 @@ import os
 import json
 import uuid
 import logging
+
+import onethread
 from urllib.parse import urlparse
 
 import boto3
+
+import security
 from botocore.config import Config
 from botocore.exceptions import ClientError
 
@@ -288,6 +292,13 @@ def save_media_handler(event, context):
             item["s3Key"] = body["s3Key"]
 
         gallery_table.put_item(Item=item)
+        # One WhatsApp note per album and day, however many photos are uploaded to it.
+        album = str(item["event"] or item["title"]).strip()[:80]
+        onethread.emit(
+            "gallery.published",
+            {"album_title": album, "audience": "all"},
+            f"gallery-{album.lower().replace(' ', '-')}-{item['date']}"[:100],
+        )
 
         # Response url is presigned GET so the browser can render the image without a public bucket policy.
         response_media = _item_with_readable_url(item)
@@ -338,6 +349,10 @@ def lambda_handler(event, context):
 
     query_params = event.get("queryStringParameters") or {}
     action = query_params.get("action")
+
+    claims, denied = security.check(event, action, CORS_HEADERS, parent_ok={'presign_get_object', 'list_media'}, admin_only=set())
+    if denied:
+        return denied
 
     if action == "get_presigned_url":
         res = get_presigned_url_handler(event, context)

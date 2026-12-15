@@ -2,6 +2,8 @@ import os
 import json
 import time
 import boto3
+
+import security
 from decimal import Decimal
 from botocore.exceptions import ClientError
 import logging
@@ -279,6 +281,10 @@ def lambda_handler(event, context):
             action = body.get("action")
         except Exception:
             action = None
+
+    claims, denied = security.check(event, action, CORS_HEADERS, parent_ok={'get_activities', 'get_curriculum'}, admin_only=set())
+    if denied:
+        return denied
 
     if action == 'get_activities':
         res = get_activities_with_subjects_handler(event, context)

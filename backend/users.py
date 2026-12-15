@@ -1,8 +1,13 @@
 import os
 import json
 import boto3
+
+import security
 from decimal import Decimal
 import logging
+import time
+
+import onethread
 
 logger = logging.getLogger()
 logger.setLevel(logging.INFO)
@@ -58,6 +63,9 @@ def get_children_for_parent_handler(event, context):
 
         if not parent_id:
             return {"statusCode": 400, "headers": CORS_HEADERS, "body": json.dumps({"error": "parentId is required"})}
+        claims = event.get("_session") or {}
+        if claims.get("role") == "parent" and claims.get("sub") != parent_id:
+            return security.forbidden(CORS_HEADERS)
         if not branch_id:
             return {"statusCode": 400, "headers": CORS_HEADERS, "body": json.dumps({"error": "branchId is required"})}
 
@@ -174,6 +182,8 @@ def add_student_handler(event, context):
         parent_email = body.get("parentEmail")
         parent_password = body.get("parentPassword")
         teacher_id = body.get("teacherId")
+        # WhatsApp details for OneThread. Optional: without a phone, OneThread is not told.
+        whatsapp = _whatsapp_fields(body)
 
         if not student_name or not age or not class_id:
             return {"statusCode": 400, "headers": CORS_HEADERS, "body": json.dumps({"error": "studentName, age, classId are required"})}
@@ -215,22 +225,34 @@ def add_student_handler(event, context):
             parent_id = parent["id"]
             existing_child_ids = parent.get("childIds", [])
             existing_child_ids.append(student_id)
+            update_expr = "SET childIds = :c"
+            values = {":c": existing_child_ids}
+            names = {}
+            for i, (k, v) in enumerate(whatsapp.items()):
+                # "#w" names: "language" is a DynamoDB reserved word.
+                update_expr += f", #w{i} = :w{i}"
+                names[f"#w{i}"] = k
+                values[f":w{i}"] = v
             users_table.update_item(
                 Key={"id": parent_id},
-                UpdateExpression="SET childIds = :c",
-                ExpressionAttributeValues={":c": existing_child_ids},
+                UpdateExpression=update_expr,
+                ExpressionAttributeValues=values,
+                **({"ExpressionAttributeNames": names} if names else {}),
             )
+            parent = {**parent, **whatsapp}
         else:
             parent_user = {
                 "id": parent_id,
                 "name": parent_name or f"Parent of {student_name}",
                 "role": "parent",
                 "email": parent_email,
-                "password": parent_password,
+                "password": security.hash_password(parent_password),
                 "branchId": branch_id,
                 "childIds": [student_id],
+                **whatsapp,
             }
             users_table.put_item(Item=parent_user)
+            parent = parent_user
 
         student = {
             "id": student_id,
@@ -265,6 +287,8 @@ def add_student_handler(event, context):
                 )
         except Exception as cls_err:
             logger.warning(f"Could not update class studentIds: {cls_err}")
+
+        onethread.roster_upsert(parent, student, cls_item)
 
         return {
             "statusCode": 201,
@@ -301,6 +325,7 @@ def delete_student_handler(event, context):
         parent_id = student.get("parentId")
 
         students_table.delete_item(Key={"id": student_id})
+        onethread.emit("roster.remove", {"child_id": student_id}, f"remove-{student_id}-{time.time_ns()}")
 
         if class_id:
             try:
@@ -641,7 +666,7 @@ def add_teacher_handler(event, context):
             "name": name,
             "role": "teacher",
             "email": email,
-            "password": password,
+            "password": security.hash_password(password),
             "branchId": branch_id,
         }
         if class_id:
@@ -761,6 +786,8 @@ def update_profile_handler(event, context):
         body = _parse_json_body(event)
         user_id = body.get("userId")
         current_password = body.get("currentPassword")
+        if user_id and (event.get("_session") or {}).get("sub") != user_id:
+            return security.forbidden(CORS_HEADERS)
         if not user_id or current_password is None:
             return {
                 "statusCode": 400,
@@ -770,7 +797,7 @@ def update_profile_handler(event, context):
 
         get_resp = users_table.get_item(Key={"id": user_id})
         item = get_resp.get("Item")
-        if not item or item.get("password") != current_password:
+        if not item or not security.check_password(current_password, item.get("password")):
             return {
                 "statusCode": 401,
                 "headers": CORS_HEADERS,
@@ -797,7 +824,7 @@ def update_profile_handler(event, context):
                     "body": json.dumps({"error": "New password must be at least 6 characters"}),
                 }
             update_parts.append("password = :pw")
-            expr_vals[":pw"] = new_password
+            expr_vals[":pw"] = security.hash_password(new_password)
 
         if name is not None:
             n = str(name).strip()
@@ -930,6 +957,59 @@ def delete_branch_handler(event, context):
         return {"statusCode": 500, "headers": CORS_HEADERS, "body": json.dumps({"error": str(e)})}
 
 
+def _whatsapp_fields(body):
+    """Parent WhatsApp details from a request body, only the keys that were sent."""
+    out = {}
+    if "parentPhone" in body:
+        out["phone"] = onethread.phone_digits(body.get("parentPhone"))
+    if body.get("parentLanguage") in ("en", "ta"):
+        out["language"] = body["parentLanguage"]
+    if "whatsappOptIn" in body:
+        out["whatsappOptIn"] = bool(body.get("whatsappOptIn"))
+    return out
+
+
+def update_parent_whatsapp_handler(event, context):
+    """Set a parent's WhatsApp number, language and consent, and tell OneThread."""
+    try:
+        body = _parse_json_body(event)
+        parent_id = body.get("parentId")
+        if not parent_id:
+            return {"statusCode": 400, "headers": CORS_HEADERS, "body": json.dumps({"error": "parentId is required"})}
+        if "parentPhone" in body and body.get("parentPhone") and not onethread.phone_digits(body["parentPhone"]):
+            return {"statusCode": 400, "headers": CORS_HEADERS, "body": json.dumps({"error": "Enter a 10-digit mobile number or one with country code"})}
+        parent = users_table.get_item(Key={"id": parent_id}).get("Item")
+        if not parent or parent.get("role") != "parent":
+            return {"statusCode": 404, "headers": CORS_HEADERS, "body": json.dumps({"error": "Parent not found"})}
+        fields = _whatsapp_fields(body)
+        if not fields:
+            return {"statusCode": 400, "headers": CORS_HEADERS, "body": json.dumps({"error": "Nothing to update"})}
+        expr = "SET " + ", ".join(f"#w{i} = :w{i}" for i in range(len(fields)))
+        users_table.update_item(
+            Key={"id": parent_id},
+            UpdateExpression=expr,
+            ExpressionAttributeValues={f":w{i}": v for i, v in enumerate(fields.values())},
+            ExpressionAttributeNames={f"#w{i}": k for i, k in enumerate(fields)},
+        )
+        parent = {**parent, **fields}
+        sent = []
+        for child_id in parent.get("childIds") or []:
+            student = students_table.get_item(Key={"id": str(child_id)}).get("Item")
+            cls = classes_table.get_item(Key={"id": student["classId"]}).get("Item") if student else None
+            if student and cls:
+                sent.append(onethread.roster_upsert(parent, student, cls))
+        if not sent:
+            sent.append(onethread.roster_upsert(parent))
+        return {
+            "statusCode": 200,
+            "headers": CORS_HEADERS,
+            "body": json.dumps({"parent": _safe_user(parent), "onethread": sent}, default=_json_default),
+        }
+    except Exception as e:
+        logger.error(f"Error updating parent WhatsApp details: {e}")
+        return {"statusCode": 500, "headers": CORS_HEADERS, "body": json.dumps({"error": "Could not update parent"})}
+
+
 def lambda_handler(event, context):
     # CORS preflight — must run first; HTTP API (v2) has no top-level httpMethod
     if _http_method(event) == "OPTIONS":
@@ -944,6 +1024,10 @@ def lambda_handler(event, context):
             action = body.get("action")
         except Exception:
             pass
+
+    claims, denied = security.check(event, action, CORS_HEADERS, parent_ok={'get_children', 'get_classes', 'update_profile'}, admin_only={'add_branch', 'delete_branch', 'add_teacher', 'delete_teacher', 'get_teachers', 'add_class', 'delete_class'})
+    if denied:
+        return denied
 
     if action == 'get_children':
         res = get_children_for_parent_handler(event, context)
@@ -971,6 +1055,8 @@ def lambda_handler(event, context):
         res = get_teachers_handler(event, context)
     elif action == 'add_teacher' or action == 'create_teacher':
         res = add_teacher_handler(event, context)
+    elif action == 'update_parent_whatsapp':
+        res = update_parent_whatsapp_handler(event, context)
     elif action == 'delete_teacher':
         res = delete_teacher_handler(event, context)
     else:

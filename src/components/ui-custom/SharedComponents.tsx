@@ -40,7 +40,7 @@ export function StatCard({ title, value, icon, trend, className }: StatCardProps
 export function StatusBadge({ status }: { status: string }) {
   const isGood = ["present", "paid"].includes(status);
   const isBad = ["absent", "overdue"].includes(status);
-  const isNeutral = ["pending"].includes(status);
+  const isNeutral = ["pending", "leave"].includes(status);
 
   return (
     <span className={cn("px-3 py-1 rounded-full text-[11px] font-bold uppercase tracking-widest",

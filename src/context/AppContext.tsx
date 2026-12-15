@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useState, useCallback, useMemo } from "react";
+import { listAttendance, listFees, schoolOpsEnabled } from "@/lib/schoolOps";
 import type {
   User,
   Student,
@@ -321,6 +322,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     return () => window.clearTimeout(timer);
   }, [notificationsState, currentUser]);
+
+  // Fees and attendance from backend/school_ops.py, refreshed so WhatsApp updates
+  // (a parent's leave, a fee paid through OneThread) appear without a reload.
+  React.useEffect(() => {
+    if (!currentUser || !schoolOpsEnabled()) return;
+    let stop = false;
+    const load = () =>
+      Promise.all([listFees(), listAttendance()])
+        .then(([f, a]) => {
+          if (stop) return;
+          setFees(f);
+          setAttendance(a);
+        })
+        .catch((e) => console.error("Failed to load fees and attendance:", e));
+    load();
+    const timer = window.setInterval(load, 30000);
+    return () => {
+      stop = true;
+      window.clearInterval(timer);
+    };
+  }, [currentUser]);
 
   // Fetch all data from APIs when user is logged in
   React.useEffect(() => {
